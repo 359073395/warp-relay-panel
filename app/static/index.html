@@ -448,7 +448,7 @@
           </span>
           <div>
             <div class="brand-name">星桥</div>
-            <div class="brand-ver" id="verBadge">v2.2.9</div>
+            <div class="brand-ver" id="verBadge">v2.3.0</div>
           </div>
         </div>
         <div class="row" style="gap:6px;">
@@ -852,9 +852,10 @@
       }
       if (includeWarp) {
         warpEps.forEach((ep, i) => {
-          const name = `${prefix}-${String(i + 1).padStart(2, '0')}`;
+          const name = ep.name || `${prefix}-${String(i + 1).padStart(2, '0')}`;
+          const modeLabel = ep.mode === 'masque_h2' ? 'MASQUE H2 (TCP)' : (ep.mode === 'masque_h3' ? 'MASQUE H3 (QUIC)' : 'WARP');
           rows.push({
-            title: name, meta: `WARP · ${ep.ip}:${ep.port}`,
+            title: name, meta: `${modeLabel} · ${ep.ip}:${ep.port}`,
             delay: ep.delay_ms, speed: ep.speed_mbps,
             isSelected: s.underlay_strategy === 'manual' && s.selected_underlay === name,
             onClick: () => selectUnderlay(name),

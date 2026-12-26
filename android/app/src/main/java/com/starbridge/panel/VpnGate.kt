@@ -298,7 +298,11 @@ object VpnGate {
         out["proto"] = proto
         out["dev"] = prof.optString("dev", "tun")
         out["udp"] = true
-        out["handshake-timeout"] = 20
+        out["remote-dns-resolve"] = true
+        out["dns"] = listOf("1.1.1.1", "8.8.8.8")
+        out["ping"] = 10
+        out["ping-restart"] = 60
+        out["handshake-timeout"] = 30
         for (k in listOf("cipher", "auth", "ca", "cert", "key", "tls-auth", "tls-crypt", "tls-crypt-v2", "key-direction", "comp-lzo")) {
             val v = prof.optString(k, "")
             if (v.isNotEmpty()) out[k] = v
@@ -328,27 +332,43 @@ object VpnGate {
         } else {
             client.newBuilder().callTimeout(20, TimeUnit.SECONDS).build()
         }
-        var rawCsv = ""
+        var lines = ArrayList<String>()
         var lastErr: Exception? = null
         onStage?.invoke("正在下载 VPN Gate 节点列表...")
         for (apiUrl in apiUrls) {
+            val streamLines = ArrayList<String>()
             try {
                 val req = Request.Builder().url(apiUrl).header("User-Agent", "curl/8.0").build()
                 fetchClient.newCall(req).execute().use { r ->
                     if (!r.isSuccessful) error("HTTP ${r.code}")
-                    rawCsv = r.body?.string() ?: ""
+                    val reader = r.body?.byteStream()?.bufferedReader(Charsets.UTF_8) ?: error("空响应")
+                    try {
+                        while (streamLines.size < 800) {
+                            val rawLn = reader.readLine() ?: break
+                            val s = rawLn.trim()
+                            if (s.isNotEmpty() && !s.startsWith("*")) {
+                                streamLines.add(s)
+                            }
+                        }
+                    } catch (streamEx: Exception) {
+                        if (streamLines.size < 5) throw streamEx
+                    }
                 }
-                if (rawCsv.trim().isNotEmpty()) break
+                if (streamLines.size >= 2) {
+                    lines = streamLines
+                    break
+                }
             } catch (e: Exception) {
+                if (streamLines.size >= 5) {
+                    lines = streamLines
+                    break
+                }
                 lastErr = e
             }
         }
-        if (rawCsv.trim().isEmpty()) {
+        if (lines.size < 2) {
             throw RuntimeException("拉取免费家宽列表失败: ${lastErr?.message ?: "无响应"}")
         }
-
-        val lines = rawCsv.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("*") }.toMutableList()
-        if (lines.isEmpty()) throw RuntimeException("VPN Gate 返回内容为空")
         if (lines[0].startsWith("#")) lines[0] = lines[0].substring(1)
 
         val headers = parseCsvRow(lines[0])
@@ -395,7 +415,9 @@ object VpnGate {
             )
         }
 
-        val candidates = selectCandidates(parsedNodes, maxNodes).toMutableList()
+        val tcpNodes = parsedNodes.filter { it.optString("proto") == "tcp" }
+        val effectivePool = if (tcpNodes.size >= 12) tcpNodes else parsedNodes
+        val candidates = selectCandidates(effectivePool, maxNodes).toMutableList()
         val uniqIps = candidates.map { it.optString("ip") }.filter { it.isNotEmpty() }.distinct()
         val ipInfo = HashMap<String, JSONObject>()
         val enrichClient = client.newBuilder()

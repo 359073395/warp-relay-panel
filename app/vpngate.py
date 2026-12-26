@@ -181,7 +181,11 @@ def build_mihomo_openvpn_outbound(node: dict[str, Any]) -> dict[str, Any]:
         "proto": prof.get("proto", "tcp"),
         "dev": prof.get("dev", "tun"),
         "udp": True,
-        "handshake-timeout": 20,
+        "remote-dns-resolve": True,
+        "dns": ["1.1.1.1", "8.8.8.8"],
+        "ping": 10,
+        "ping-restart": 60,
+        "handshake-timeout": 30,
     }
     for key in (
         "cipher", "data-ciphers", "auth", "ca", "cert", "key",
@@ -265,27 +269,47 @@ def _crosscheck_ipwho(
     return dc_ips
 
 
+def _read_streaming_csv_lines(resp: Any, max_lines: int = 800) -> list[str]:
+    """流式读取 VPN Gate CSV，即使中途读超时/中断也尽量保留已完整收到的 CSV 行。"""
+    collected: list[str] = []
+    buf = ""
+    try:
+        while len(collected) < max_lines:
+            chunk = resp.read(32768)
+            if not chunk:
+                break
+            buf += chunk.decode("utf-8", errors="ignore")
+            while "\n" in buf:
+                line, buf = buf.split("\n", 1)
+                s = line.strip()
+                if s and not s.startswith("*"):
+                    collected.append(s)
+                    if len(collected) >= max_lines:
+                        break
+    except Exception:
+        pass
+    if buf.strip() and not buf.strip().startswith("*") and len(collected) < max_lines:
+        collected.append(buf.strip())
+    return collected
+
+
 def fetch_vpngate_nodes(proxy_url: str | None = None, max_nodes: int = 200, timeout: float = 12.0) -> list[dict[str, Any]]:
-    """拉取并解析 VPN Gate 列表：扩大候选池至 200、保留欧美配额、TCP 优先并双源核验家宽。"""
+    """拉取并解析 VPN Gate 列表：流式容错读取、TCP 优先过滤、欧美配额并双源核验家宽。"""
     handler = urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url} if proxy_url else {})
     opener = urllib.request.build_opener(handler)
-    raw_csv = ""
+    lines: list[str] = []
     last_err: Exception | None = None
     for api_url in VPNGATE_API_URLS:
         try:
             req = urllib.request.Request(api_url, headers={"User-Agent": "curl/8.0"})
             with opener.open(req, timeout=timeout) as resp:
-                raw_csv = resp.read().decode("utf-8", errors="ignore")
-            if raw_csv.strip():
+                lines = _read_streaming_csv_lines(resp)
+            if len(lines) >= 2:
                 break
         except Exception as exc:
             last_err = exc
-    if not raw_csv.strip():
-        raise RuntimeError(f"拉取免费家宽列表失败: {last_err}")
-
-    lines = [ln for ln in raw_csv.splitlines() if ln.strip() and not ln.startswith("*")]
-    if not lines:
-        raise RuntimeError("VPN Gate 返回内容为空")
+    if len(lines) < 2:
+        raise RuntimeError(f"拉取免费家宽列表失败: {last_err or 'VPN Gate 返回内容为空'}")
 
     # 去掉首行 '#' 注释头前缀
     if lines[0].startswith("#"):
@@ -336,8 +360,12 @@ def fetch_vpngate_nodes(proxy_url: str | None = None, max_nodes: int = 200, time
             "profile": prof,
         })
 
-    # 按 TCP 优先与评分截断候选池（为欧美保留配额），再批量查 ip-api 识别家宽
-    candidates = _select_candidates(parsed_nodes, max_nodes=max_nodes)
+    # Mihomo 的 OpenVPN 出站主要稳定支持 TCP；TCP 节点充足时优先剔除无效 UDP 节点
+    tcp_nodes = [n for n in parsed_nodes if n.get("proto") == "tcp"]
+    effective_pool = tcp_nodes if len(tcp_nodes) >= 12 else parsed_nodes
+
+    # 按评分与欧美配额筛选候选池，再批量查 ip-api 识别家宽
+    candidates = _select_candidates(effective_pool, max_nodes=max_nodes)
 
     # 批量查 ip-api 识别家宽 vs 机房
     uniq_ips = list(dict.fromkeys(n["ip"] for n in candidates if n["ip"]))

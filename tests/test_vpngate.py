@@ -74,6 +74,25 @@ MOCKKEY
         self.assertEqual(ob["type"], "openvpn")
         self.assertEqual(ob["mtu"], 1200)  # UDP MTU capped at 1200
         self.assertEqual(ob["server"], "198.51.100.5")
+        self.assertEqual(ob["ping"], 10)
+        self.assertEqual(ob["ping-restart"], 60)
+        self.assertEqual(ob["handshake-timeout"], 30)
+        self.assertTrue(ob["remote-dns-resolve"])
+
+    def test_streaming_csv_preserves_partial_lines_on_timeout(self) -> None:
+        class _PartialResp:
+            def __init__(self) -> None:
+                self._chunks = [
+                    b"*vpn_servers\n#HostName,IP\nvpn1,1.1.1.1\n",
+                    b"vpn2,2.2.2.2\nvpn3,3.3",
+                ]
+            def read(self, n: int = -1) -> bytes:
+                if self._chunks:
+                    return self._chunks.pop(0)
+                raise TimeoutError("timed out")
+
+        lines = vpngate._read_streaming_csv_lines(_PartialResp())
+        self.assertEqual(lines, ["#HostName,IP", "vpn1,1.1.1.1", "vpn2,2.2.2.2", "vpn3,3.3"])
 
     def test_select_candidates_preserves_western_quota_and_tcp_priority(self) -> None:
         pool = [

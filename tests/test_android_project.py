@@ -92,6 +92,18 @@ class TestAndroidProjectAndWorkflow(unittest.TestCase):
         self.assertIn("vg_state", core_mgr)
         self.assertIn("vgCountryFilter", android_html)
         self.assertIn("refreshVpnGate", android_html)
+        self.assertIn("MASQUE H2 (TCP)", android_html)
+        self.assertIn("MASQUE H2 (TCP)", desktop_html)
+        self.assertIn("ping-restart", vpngate_src)
+        self.assertIn("bufferedReader", vpngate_src)
+        self.assertIn("tcpNodes", vpngate_src)
+
+        warp_kt = (ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "starbridge" / "panel" / "WarpClient.kt").read_text(encoding="utf-8")
+        self.assertIn("generateMasqueKeypair", warp_kt)
+        self.assertIn("registerMasqueAccount", warp_kt)
+        self.assertIn("deriveAwgObfs", warp_kt)
+        self.assertIn("parseWgReserved", warp_kt)
+        self.assertIn("masque_h2", warp_kt)
 
         self.assertTrue((ROOT / "android" / "app" / "src" / "main" / "res" / "mipmap-anydpi-v26" / "ic_launcher.xml").exists())
         self.assertTrue((ROOT / "android" / "app" / "src" / "main" / "res" / "drawable" / "ic_launcher_fg.xml").exists())

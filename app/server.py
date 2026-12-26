@@ -356,14 +356,13 @@ class PanelStore:
         sys_px = self._active_or_sys_proxy()
         acct = warp_client.ensure_warp_account(self.warp_account_file, proxy_url=sys_px)
         eps = self.get_warp_endpoints()
+        has_masque = isinstance(acct.get("masque"), dict) and bool(acct["masque"].get("private_key"))
         if rescan or not eps:
-            sample_count = 16 if (rescan and probe and self.mgr.exe_path.exists()) else 10
-            sampled = warp_client.sample_warp_endpoints(sample_count)
-            eps = [{"ip": ip, "port": port, "delay_ms": None} for ip, port in sampled]
+            eps = warp_client.sample_warp_pool(wg_count=8, h2_count=4, h3_count=2)
 
             if rescan and probe and self.mgr.exe_path.exists():
-                ep_tuples = [(e["ip"], e["port"]) for e in eps]
-                proxies = warp_client.build_warp_proxies(acct, ep_tuples, use_awg=use_awg)
+                indexed = warp_client.build_warp_proxies_indexed(acct, eps, use_awg=use_awg)
+                proxies = [p for _, p in indexed]
                 cfg = self.mgr.build_config(
                     {"proxy_mode": "system", "route_mode": "global", "exit_mode": "direct_underlay"},
                     proxies,
@@ -375,16 +374,17 @@ class PanelStore:
                     timeout_ms=4500,
                     max_workers=8,
                 )
-                for e, p in zip(eps, proxies):
+                for orig_idx, p in indexed:
                     ms = delays.get(p["name"])
-                    e["delay_ms"] = ms if ms is not None else -1
-                eps.sort(key=lambda x: (0 if (isinstance(x["delay_ms"], int) and x["delay_ms"] > 0) else 1, x["delay_ms"] or 99999))
-                eps = eps[:10]
+                    eps[orig_idx]["delay_ms"] = ms if ms is not None else -1
+                eps.sort(key=lambda x: (0 if (isinstance(x.get("delay_ms"), int) and x["delay_ms"] > 0) else 1, x.get("delay_ms") or 99999))
+                eps = eps[:12]
 
             self._write_json(self.warp_endpoints_file, eps)
 
-        ep_tuples = [(str(e["ip"]), int(e["port"])) for e in eps]
-        return warp_client.build_warp_proxies(acct, ep_tuples, use_awg=use_awg)
+        if not has_masque:
+            eps = [e for e in eps if e.get("mode", "wg") == "wg"]
+        return warp_client.build_warp_proxies(acct, eps, use_awg=use_awg)
 
     def assemble_underlays(self, settings: dict[str, Any]) -> list[dict[str, Any]]:
         strategy = settings.get("underlay_strategy", "auto_free")
@@ -575,15 +575,18 @@ class PanelStore:
         pub_items = self.get_public_backups()
         warp_eps = self.get_warp_endpoints()
 
-        warp_proxies: list[dict[str, Any]] = []
+        warp_indexed: list[tuple[int, dict[str, Any]]] = []
         if kind in ("all", "free", "warp") and warp_eps:
             try:
-                warp_proxies = self.ensure_warp_nodes(use_awg=use_awg, rescan=False, probe=False)
+                sys_px = self._active_or_sys_proxy()
+                acct = warp_client.ensure_warp_account(self.warp_account_file, proxy_url=sys_px)
+                warp_indexed = warp_client.build_warp_proxies_indexed(acct, warp_eps, use_awg=use_awg)
             except Exception:
-                warp_proxies = []
+                warp_indexed = []
 
         # 收集待测节点并映射到写回目标
         probes: list[tuple[str, dict[str, Any], tuple[str, Any]]] = []
+        warp_name_by_idx = {w_idx: wp["name"] for w_idx, wp in warp_indexed}
 
         if kind in ("all", "user", "custom"):
             for item in custom_items:
@@ -619,7 +622,7 @@ class PanelStore:
                     probes.append((f"H1_P_{len(probes)}", item["proxy"], ("public", item["id"])))
 
         if kind in ("all", "free", "warp"):
-            for w_idx, wp in enumerate(warp_proxies):
+            for w_idx, wp in warp_indexed:
                 if node_name and wp.get("name") != node_name:
                     continue
                 probes.append((f"H1_W_{len(probes)}", wp, ("warp", w_idx)))
@@ -748,8 +751,7 @@ class PanelStore:
                 elif bucket == "public":
                     best_name = next((x["name"] for x in pub_items if x.get("id") == key), "")
                 elif bucket == "warp":
-                    prefix = "WARP-AWG" if use_awg else "WARP-WG"
-                    best_name = f"{prefix}-{int(key) + 1:02d}"
+                    best_name = warp_name_by_idx.get(int(key), "")
 
         alive_cnt = sum(1 for m in metrics.values() if isinstance(m.get("delay_ms"), int) and m["delay_ms"] > 0)
         return {
@@ -1454,9 +1456,20 @@ class PanelStore:
                         "delay_ms": n.get("delay_ms"),
                         "speed_mbps": n.get("speed_mbps"),
                     })
-        for i, _ in enumerate(warp_eps, start=1):
-            prefix = "WARP-AWG" if settings.get("use_awg", True) else "WARP-WG"
-            all_underlay_names.append(f"{prefix}-{i:02d}")
+        use_awg = bool(settings.get("use_awg", True))
+        has_masque = False
+        if self.warp_account_file.exists():
+            try:
+                wa = json.loads(self.warp_account_file.read_text(encoding="utf-8"))
+                has_masque = isinstance(wa.get("masque"), dict) and bool(wa["masque"].get("private_key"))
+            except Exception:
+                has_masque = False
+        if not has_masque:
+            warp_eps = [e for e in warp_eps if e.get("mode", "wg") == "wg"]
+        warp_client.assign_endpoint_names(warp_eps, use_awg=use_awg)
+        for ep in warp_eps:
+            if ep.get("name"):
+                all_underlay_names.append(ep["name"])
         if settings.get("enable_public_backup", True):
             for x in pub:
                 all_underlay_names.append(x.get("name", ""))

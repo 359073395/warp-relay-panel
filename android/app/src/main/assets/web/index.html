@@ -289,7 +289,7 @@
   <div class="topbar">
     <div class="brand">
       <img src="starbridge.png" alt="StarBridge" id="brandLogo" class="sb-logo idle" />
-      <span>星桥 <small id="verBadge" class="meta" style="font-weight:500;">v2.2.9</small></span>
+      <span>星桥 <small id="verBadge" class="meta" style="font-weight:500;">v2.3.0</small></span>
     </div>
     <div class="row" style="gap:6px;">
       <div class="seg" id="routeModeSeg">
@@ -599,9 +599,10 @@
       }
       if (includeWarp) {
         ((st.warp && st.warp.endpoints) || []).forEach((ep, i) => {
-          const name = `${prefix}-${String(i + 1).padStart(2, '0')}`;
+          const name = ep.name || `${prefix}-${String(i + 1).padStart(2, '0')}`;
+          const modeLabel = ep.mode === 'masque_h2' ? 'MASQUE H2 (TCP)' : (ep.mode === 'masque_h3' ? 'MASQUE H3 (QUIC)' : 'WARP');
           rows.push({
-            title: name, meta: `WARP · ${ep.ip}:${ep.port}`, delay: ep.delay_ms, speed: ep.speed_mbps,
+            title: name, meta: `${modeLabel} · ${ep.ip}:${ep.port}`, delay: ep.delay_ms, speed: ep.speed_mbps,
             sel: s.underlay_strategy === 'manual' && s.selected_underlay === name,
             kind: 'warp', id: '',
           });

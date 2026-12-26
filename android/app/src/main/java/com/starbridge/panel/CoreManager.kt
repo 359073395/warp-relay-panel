@@ -317,6 +317,19 @@ class CoreManager(private val context: Context) {
             )
         }
 
+        val useAwg = settings.optBoolean("use_awg", true)
+        val hasMasque = warpAcc.optJSONObject("masque")?.optString("private_key")?.isNotBlank() == true
+        val warpList = ArrayList<JSONObject>()
+        for (i in 0 until warpEps.length()) {
+            val ep = JSONObject(warpEps.getJSONObject(i).toString())
+            val mode = ep.optString("mode", "wg").ifBlank { "wg" }
+            if (!hasMasque && mode != "wg") continue
+            warpList.add(ep)
+        }
+        WarpClient.assignEndpointNames(warpList, useAwg)
+        val warpEpsSummary = JSONArray()
+        warpList.forEach { warpEpsSummary.put(it) }
+
         val live = if (running) getLiveStatus() else JSONObject()
         return JSONObject()
             .put("app_version", getAppVersion())
@@ -346,8 +359,9 @@ class CoreManager(private val context: Context) {
                 "warp",
                 JSONObject()
                     .put("registered", warpAcc.optString("private_key").isNotEmpty())
-                    .put("endpoint_count", warpEps.length())
-                    .put("endpoints", warpEps)
+                    .put("has_masque", hasMasque)
+                    .put("endpoint_count", warpEpsSummary.length())
+                    .put("endpoints", warpEpsSummary)
             )
             .put("public_backups", pubSummary)
             .put("public_backups_count", pub.length())
@@ -852,8 +866,13 @@ class CoreManager(private val context: Context) {
                     warpErr = e
                 }
             }
+        } else if (acct.optJSONObject("masque")?.optString("private_key").isNullOrBlank()) {
+            if (!running || !WarpClient.ensureMasqueOnAccount(acct, proxyPort = MIXED_PORT)) {
+                WarpClient.ensureMasqueOnAccount(acct)
+            }
+            st.put("warp_account", acct)
         }
-        // 保留最多 4 个已验证可用的低延迟 WARP 节点，其余重新随机抽样换新 IP
+        // 保留最多 4 个已验证可用的低延迟 WARP/MASQUE 节点，其余重新随机抽样换新 IP
         val oldEps = st.getJSONArray("warp_endpoints")
         val keptEps = (0 until oldEps.length())
             .map { oldEps.getJSONObject(it) }
@@ -863,13 +882,15 @@ class CoreManager(private val context: Context) {
         val eps = JSONArray()
         val seenKeys = HashSet<String>()
         for (k in keptEps) {
-            val key = "${k.optString("ip")}:${k.optInt("port")}"
+            val mode = k.optString("mode", "wg").ifBlank { "wg" }
+            val key = "$mode:${k.optString("ip")}:${k.optInt("port")}"
             if (seenKeys.add(key)) eps.put(k)
         }
-        val freshSampled = WarpClient.sampleEndpoints(16)
+        val freshSampled = WarpClient.sampleEndpoints(14)
         for (item in freshSampled) {
-            if (eps.length() >= 12) break
-            val key = "${item.optString("ip")}:${item.optInt("port")}"
+            if (eps.length() >= 14) break
+            val mode = item.optString("mode", "wg").ifBlank { "wg" }
+            val key = "$mode:${item.optString("ip")}:${item.optInt("port")}"
             if (seenKeys.add(key)) eps.put(item)
         }
         st.put("warp_endpoints", eps)
@@ -1418,9 +1439,9 @@ class CoreManager(private val context: Context) {
             val eps = st.getJSONArray("warp_endpoints")
             if (acc.optString("private_key").isNotEmpty() && eps.length() > 0) {
                 val epList = (0 until eps.length()).map { eps.getJSONObject(it) }
-                val built = WarpClient.buildWarpProxies(acc, epList, useAwg)
-                built.forEachIndexed { idx, px ->
-                    result.add(Triple("warp:$idx", px, eps.getJSONObject(idx)))
+                val built = WarpClient.buildWarpProxiesIndexed(acc, epList, useAwg)
+                built.forEach { (origIdx, px) ->
+                    result.add(Triple("warp:$origIdx", px, eps.getJSONObject(origIdx)))
                 }
             }
         }
